@@ -1,0 +1,4 @@
+[
+  {"name": "qwen2.5-0.5b-instruct", "backend": "transformers", "path": "/workspace/models/qwen05b", "dtype": "bfloat16", "max_tokens": 180, "label": "0.5B"},
+  {"name": "qwen2.5-1.5b-instruct-q4", "backend": "gguf", "path": "/tmp/models/qwen2.5-1.5b-instruct-q4_k_m.gguf", "max_tokens": 180, "label": "1.5B (Q4)"}
+]

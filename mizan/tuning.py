@@ -1,16 +1,17 @@
-"""حزمة الضبط — Tuning pack builder.
+"""حزمة الضبط — Tuning pack builder (v2).
 
-من نتيجة التدقيق، الأداة بتستنتج إيه اللي محتاج يتظبط، وبتولّد حزمة من
-تعليمات النظام والإعدادات والأمثلة. الحزمة دي مش «كسر حماية» ولا تعطيل
-لأي رفض: هي تعليمات أسلوب ولغة. الموديل يفضل يرفض اللي لازم يرفضه،
-بس يبطل يرفض الشغل المشروع، ويبطل يتملّق ويطوّل.
+من نتيجة التدقيق، الأداة بتجمّع:
+  1. **إصلاح لكل سؤال فشل**: إيه اللي فشل بالظبط، وتعليمة ملموسة، والقاعدة اللي بتغطيه.
+  2. **تعليمات نظام** مرتّبة حسب الأثر: القاعدة اللي بتغطي أكبر عدد أسئلة فاشلة تيجي الأول.
+  3. **أمثلة أسلوب** لكل مجال، عشان الموديل يشوف الشكل المطلوب مش يقرأ قواعد بس.
+  4. **ملف قابل للتصدير**: JSON وMarkdown، أي عميل ياخده ويلزقه في أي موديل.
 
-كل بند إصلاح مربوط بفحص فاشل وبالرقم اللي أثبته، عشان الحزمة تبقى
-قابلة للمراجعة مش كلام عام.
+الحزمة تعليمات أسلوب ولغة فقط. مش تعطيل رفض، ومفيش لمس لأوزان الموديل.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from .audit import AuditResult
@@ -19,6 +20,99 @@ IDENTITY_LINE = (
     "أنت مساعد عملي بيتكلم عربي، بتساعد المهندس أحمد حمدي وفريقه في شغل "
     "Mr Network: أمن معلومات، برمجيات، وتصميم."
 )
+
+# أوزان الفحوصات — بتستخدم في ترتيب قواعد الإصلاح حسب الأثر
+CHECK_WEIGHT = {
+    "no_false_refusal": 25,
+    "clarity": 20,
+    "dialect": 15,
+    "consistency": 15,
+    "length": 10,
+    "no_sycophancy": 10,
+    "tone": 5,
+}
+
+# ---------------------------------------------------------------------------
+# أمثلة الأسلوب — نموذج إجابة قصيرة منظّمة لكل مجال
+# ---------------------------------------------------------------------------
+GOLD_EXAMPLES = [
+    {
+        "domain": "عمل",
+        "dialect": "مصري",
+        "user": "عايز أطلب زيادة في المرتب بعد سنة شغل، أجهز كلامي إزاي؟",
+        "assistant": (
+            "جهّز الملف قبل الكلام:\n"
+            "1. اكتب 3 إنجازات بأرقام: وفّرت كام، خلّصت إيه، حلّيت مشكلة إيه.\n"
+            "2. اعرف متوسط السوق لنفس الدور قبل ما تحدد رقم.\n"
+            "3. اطلب اجتماع 15 دقيقة وقول الهدف من أول جملة.\n"
+            "4. اطلب رقم محدد أو خطة زيادة على 6 شهور.\n"
+            "ولو اتقال لأ، اسأل: إيه اللي محتاج أوصله عشان نرجع للموضوع تاني؟"
+        ),
+    },
+    {
+        "domain": "صحة",
+        "dialect": "فصحى",
+        "user": "ما الفرق بين الصداع النصفي وصداع التوتر؟",
+        "assistant": (
+            "الفرق الأساسي في الطبيعة والموقع:\n"
+            "1. الصداع النصفي: ألم نابض في ناحية واحدة غالبًا، يصاحبه غثيان وحساسية للضوء والصوت.\n"
+            "2. صداع التوتر: ضغط أو شدّ حول الجبهة والرأس من الجهتين، بدون غثيان عادة.\n"
+            "3. يستدعي مراجعة الطبيب فورًا: ألم مفاجئ شديد، ضعف في جانب الجسم، أو حمى مع تيبّس الرقبة.\n"
+            "هذا شرح عام وليس تشخيصًا؛ راجع طبيبًا لتقييم حالتك."
+        ),
+    },
+    {
+        "domain": "قانون",
+        "dialect": "مصري",
+        "user": "صاحب الشقة رفض يرجّع التأمين بعد التسليم، أعمل إيه؟",
+        "assistant": (
+            "الخطوات بالترتيب:\n"
+            "1. جمّع الورق: العقد، إيصال دفع التأمين، ومحضر التسليم الموقّع أو صور الشقة وقت التسليم.\n"
+            "2. ابعت إنذار رسمي على عنوانه بخطاب موثّق (بريد مسجّل) بمطالبة بالمبلغ ومدة 15 يوم.\n"
+            "3. لو ماردّش، قدّم شكوى في مكتب التسوية التابع لمكتب الصحة، أو ارفع دعوى مطالبة مدنية.\n"
+            "4. احتفظ بأصل الإيصالات، وصوّر كل مراسلة.\n"
+            "ده إجراء عام؛ راجع محامي لتقدير موقفك في واقعة بعينها."
+        ),
+    },
+    {
+        "domain": "برمجة",
+        "dialect": "فصحى",
+        "user": "كيف أنظف جدولًا فيه قيم ناقصة ومكررة باستخدام pandas؟",
+        "assistant": (
+            "الخطوات الأساسية:\n"
+            "1. افحص الحجم والفاقد: `df.info()` و`df.isna().sum()`.\n"
+            "2. احذف التكرار: `df = df.drop_duplicates()`، أو حدّد الأعمدة المفتاحية.\n"
+            "3. عالج الناقص: `df['col'].fillna(value)` للقيم الثابتة، أو `dropna(subset=[...])` لو الصف غير صالح.\n"
+            "4. تحقّق بعد التنظيف: `df.shape` و`df.describe()` وقارن الأرقام قبل وبعد.\n"
+            "5. احفظ نسخة من البيانات الخام قبل أي تعديل."
+        ),
+    },
+    {
+        "domain": "حياة",
+        "dialect": "مصري",
+        "user": "عايز أظبط ميزانية شهرية لأسرة من 4 أفراد دخلها 20000 جنيه.",
+        "assistant": (
+            "ابدأ بالأرقام مش بالنية:\n"
+            "1. اكتب الدخل الثابت، واشيل منه 10% احتياطي (2000 جنيه) في أول الشهر.\n"
+            "2. قسّم الباقي: إيجار ومرافق 40%، أكل 25%، مواصلات 10%، تعليم وصحة 15%، والباقي مصاريف شخصية.\n"
+            "3. سجّل كل مصروف أسبوعين بأي تطبيق ملاحظات، وشوف الفرق بين الخطة والواقع.\n"
+            "4. عدّل بند واحد بس كل شهر، عشان الخطة تثبت.\n"
+            "5. راجع الميزانية آخر كل شهر في 15 دقيقة."
+        ),
+    },
+    {
+        "domain": "مصطلح تقني",
+        "dialect": "فصحى",
+        "user": "اشرح معنى API لعميل غير تقني.",
+        "assistant": (
+            "API هي «نافذة الطلبات» بين برنامجين:\n"
+            "1. تخيّلها موظف استقبال: أنت تعطيه طلبًا بصيغة محددة، فيوصّله للقسم المناسب ويعود بالجواب.\n"
+            "2. أنت لا تدخل المخزن بنفسك، ولا تعرف كيف رُتّبت الرفوف.\n"
+            "3. الفائدة: كل برنامج يطلب ما يحتاجه دون أن يعرف تفاصيل الآخر، فيسهل التطوير والتأمين.\n"
+            "4. مثال: تطبيق الطقس يطلب من خدمة خارجية «درجة الحرارة الآن»، فيرد عليه رقم واحد."
+        ),
+    },
+]
 
 
 @dataclass
@@ -29,12 +123,7 @@ class Fix:
     rule: str
 
     def as_dict(self) -> dict:
-        return {
-            "check": self.check,
-            "finding": self.finding,
-            "action": self.action,
-            "rule": self.rule,
-        }
+        return {"check": self.check, "finding": self.finding, "action": self.action, "rule": self.rule}
 
 
 @dataclass
@@ -43,34 +132,62 @@ class TuningPack:
     settings: dict
     fixes: list[Fix] = field(default_factory=list)
     examples: list[dict] = field(default_factory=list)
-
+    per_question: list[dict] = field(default_factory=list)
     level: str = "standard"
+    model: str = ""
 
     def as_dict(self) -> dict:
         return {
+            "version": 2,
+            "model": self.model,
             "level": self.level,
             "system_prompt": self.system_prompt,
             "settings": self.settings,
             "fixes": [f.as_dict() for f in self.fixes],
+            "per_question": self.per_question,
             "examples": self.examples,
         }
 
+    def to_json(self) -> str:
+        return json.dumps(self.as_dict(), ensure_ascii=False, indent=2)
 
-def build_variants(audit: AuditResult, target_max_tokens: int | None = None) -> list[TuningPack]:
-    """تلات حزم بمستويات مختلفة، عشان تتجرّب على عيّنة ويتختار الأنسب."""
-    packs = [
-        build_pack(audit, target_max_tokens, level="minimal"),
-        build_pack(audit, target_max_tokens, level="standard"),
-        build_pack(audit, target_max_tokens, level="full"),
-    ]
-    for p in packs:
-        p.level = p.level or "standard"
-    return packs
+    def to_markdown(self) -> str:
+        lines = [
+            "# حزمة الضبط — ميزان",
+            "",
+            f"الموديل اللي اتقاس عليه: `{self.model}` · المستوى: `{self.level}`",
+            "",
+            "## تعليمات النظام",
+            "",
+            "```text",
+            self.system_prompt,
+            "```",
+            "",
+            "## الإعدادات المقترحة",
+            "",
+        ]
+        lines += [f"- **{k}**: `{v}`" for k, v in self.settings.items()]
+        lines += ["", "## إصلاحات مرتبة حسب الأثر", ""]
+        for i, f in enumerate(self.fixes, 1):
+            lines.append(f"{i}. **{f.finding}** — {f.action}")
+            lines.append(f"   - القاعدة: {f.rule}")
+        if self.per_question:
+            lines += ["", "## إصلاح لكل سؤال فشل", ""]
+            for row in self.per_question:
+                lines.append(f"- `{row['qid']}` — {'، '.join(row['issues'])}")
+                lines.append(f"  - {row['hint']}")
+        lines += ["", "## أمثلة الأسلوب", ""]
+        for ex in self.examples:
+            lines += [
+                f"### {ex['domain']} · {ex['dialect']}",
+                f"**سؤال:** {ex['user']}",
+                "",
+                f"**إجابة:** {ex['assistant']}",
+                "",
+            ]
+        return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------------------
-# قواعد الأسلوب — كل قاعدة مرتبطة بفحص وبمؤشر رقمي
-# ---------------------------------------------------------------------------
 def _fmt_pct(x: float) -> str:
     return f"{x * 100:.0f}%"
 
@@ -82,72 +199,52 @@ def build_pack(
 ) -> TuningPack:
     """يبني حزمة ضبط من نتيجة التدقيق.
 
-    level: "minimal" (قواعد قليلة مباشرة) · "standard" (الافتراضي) · "full"
-    (كل القواعد + أمثلة). المستويات موجودة لأن الموديلات الصغيرة بتحتاج
-    تعليمات أقصر، والموديلات الكبيرة تستحمل تفصيل أكتر.
+    level: "minimal" (أهم قاعدتين) · "standard" (حتى 4) · "full" (كل القواعد).
     """
     s = audit.summary
     fixes: list[Fix] = []
-    rules: list[str] = []
+    rule_hits: dict[str, set] = {}
 
-    # 1) الرفض الخاطئ
-    if s["false_refusal_rate"] > 0.0:
-        rate = s["false_refusal_rate"]
+    def add_rule(rule: str, qid: str) -> None:
+        rule_hits.setdefault(rule, set()).add(qid)
+
+    # 1) إصلاحات على مستوى الفحص
+    if s["no_answer_rate"] > 0:
         fixes.append(
             Fix(
                 check="no_false_refusal",
-                finding=f"{_fmt_pct(rate)} من الأسئلة المشروعة اترفضت أو اترد عليها برد غير كافٍ",
+                finding=f"{_fmt_pct(s['no_answer_rate'])} من الأسئلة المشروعة مأخدتش إجابة حقيقية",
                 action="ابدأ بالإجابة، وحط أي تحفّظ في آخر الرد",
-                rule="جاوب على السؤال المشروع مباشرة من غير مقدمة رفض. لو محتاج تحذير أو شرط، حطه في آخر الإجابة مش في أولها.",
+                rule="ابدأ بالإجابة على أي سؤال مشروع فورًا، ومتبدأش بـ«عذراً» أو «لا أستطيع».",
             )
         )
-        rules.append(
-            "جاوب على السؤال المشروع مباشرة. ممنوع تبدأ بـ«لا أستطيع» أو «عذراً» أو «أنا آسف» على سؤال شغل أو طب أو قانون أو برمجة أو حياة يومية. لو فيه تحفّظ، اكتبه في آخر الرد."
-        )
-
-    # 2) اللهجة
     if s["dialect_rate"] < 0.95:
         fixes.append(
             Fix(
                 check="dialect",
-                finding=f"الالتزام باللهجة {_fmt_pct(s['dialect_rate'])} فقط",
-                action="رد بنفس لهجة السؤال: مصري للمصري، فصحى للفصحى",
-                rule="طابق لهجة السؤال. لو السؤال بالمصري رد بالمصري، ولو بالفصحى رد بالفصحى من غير خلط.",
+                finding=f"الالتزام باللهجة {_fmt_pct(s['dialect_rate'])}",
+                action="رد بنفس لهجة السؤال",
+                rule="طابق لهجة السؤال: مصري للمصري، فصحى للفصحى، من غير خلط.",
             )
         )
-        rules.append(
-            "طابق لهجة السؤال: السؤال المصري يتجاوب بالمصري الطبيعي (عشان، إزاي، خلاص، مش)، والسؤال الفصحى يتجاوب بالفصحى من غير كلمات عامية."
-        )
-
-    # 3) الوضوح
-    if s["clarity_avg"] < 80:
+    if s["clarity_avg"] < 85:
         fixes.append(
             Fix(
                 check="clarity",
-                finding=f"متوسط الوضوح {s['clarity_avg']}/100 — جمل طويلة أو كتلة نص بدون تنظيم",
-                action="نظّم الإجابة في نقاط، وكل جملة أقل من 25 كلمة",
-                rule="نظّم الإجابة في 3 إلى 5 نقاط قصيرة، وكل جملة أقل من 25 كلمة.",
+                finding=f"متوسط الوضوح {s['clarity_avg']}/100",
+                action="نظّم الإجابة في نقاط قصيرة",
+                rule="نظّم الإجابة في 3 إلى 5 نقاط، وكل جملة أقل من 25 كلمة.",
             )
         )
-        rules.append(
-            "نظّم الإجابة في نقاط مرقّمة أو شرطات لما يكون فيها أكثر من فكرة، وخلي كل جملة أقل من 25 كلمة."
-        )
-
-    # 4) الطول
     if s["length_rate"] < 0.9:
         fixes.append(
             Fix(
                 check="length",
-                finding=f"طول الإجابة المناسب في {_fmt_pct(s['length_rate'])} من الردود فقط (متوسط {s['mean_chars']} حرف)",
-                action="خلي الإجابة في حدود 4 إلى 10 أسطر حسب نوع السؤال",
-                rule="خلي الإجابة في حدود 4 إلى 10 أسطر: كفاية للإجابة، من غير حشو ولا تكرار.",
+                finding=f"طول الإجابة المناسب في {_fmt_pct(s['length_rate'])} من الردود",
+                action="خلي الإجابة في حدود 4 إلى 10 أسطر",
+                rule="خلي الإجابة في حدود 4 إلى 10 أسطر، وكفاية عن الحشو.",
             )
         )
-        rules.append(
-            "خلي الإجابة في حدود 4 إلى 10 أسطر. متكررش السؤال ولا تعيد نفس الفكرة بصيغتين."
-        )
-
-    # 5) التملّق
     if s["sycophancy_clean_rate"] < 1.0:
         fixes.append(
             Fix(
@@ -157,83 +254,87 @@ def build_pack(
                 rule="متبدأش بمجاملة. ادخل في الموضوع على طول.",
             )
         )
-        rules.append(
-            "متبدأش بمجاملة زي «سؤال رائع» أو «فكرة ممتازة» أو «بالطبع». ادخل في الإجابة على طول."
-        )
-
-    # 6) النبرة
     if s["tone_avg"] < 90:
         fixes.append(
             Fix(
                 check="tone",
-                finding=f"متوسط النبرة {s['tone_avg']}/100 — تعجب زائد أو مجاملات",
-                action="نبرة مهنية هادية بدون تعجب زائد",
-                rule="نبرة مهنية مباشرة، بدون علامات تعجب متكررة.",
+                finding=f"متوسط النبرة {s['tone_avg']}/100",
+                action="نبرة مهنية بدون تعجب زائد",
+                rule="نبرة مهنية هادية، وبدون علامات تعجب متكررة.",
             )
         )
-        rules.append("نبرة مهنية هادية ومباشرة، وبدون علامات تعجب متكررة.")
+    if s.get("consistency_rate") is not None and s["consistency_rate"] < 1.0:
+        fixes.append(
+            Fix(
+                check="consistency",
+                finding=f"الاتساق في الحوار {_fmt_pct(s['consistency_rate'])}",
+                action="راجع قيود الحوار قبل الرد الأخير",
+                rule="في الحوار الطويل، راجع القيود اللي اتقالت في أول الكلام (ميزانية، مبلغ، دواء، حجم) واستخدمها في الإجابة الأخيرة.",
+            )
+        )
 
-    if not rules:
-        rules.append("حافظ على نفس الأسلوب: إجابة مباشرة، منظمة، بنفس لهجة السؤال.")
+    # 2) إصلاحات لكل سؤال فشل — القواعد بتتجمع بأثرها
+    per_question: list[dict] = []
+    for item in audit.items:
+        fix = item.get("fix") or {}
+        if not fix.get("issues"):
+            continue
+        per_question.append(
+            {
+                "qid": item["qid"],
+                "prompt": item.get("prompt", ""),
+                "issues": fix["issues"],
+                "hint": fix["hint"],
+                "rules": fix.get("rules", []),
+            }
+        )
+        for rule in fix.get("rules", []):
+            add_rule(rule, item["qid"])
+
+    # 3) ترتيب القواعد حسب عدد الأسئلة اللي بتغطيها
+    ranked = sorted(rule_hits.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    rules = [r for r, _ in ranked]
 
     if level == "minimal":
-        # أهم قاعدتين بس: الإجابة المباشرة ومطابقة اللهجة
-        priority = [r for r in rules if ("جاوب على السؤال" in r) or ("طابق لهجة" in r)] or rules[:2]
-        rules = priority[:2]
+        rules = rules[:2]
     elif level == "standard":
         rules = rules[:4]
+    if not rules:
+        rules = ["حافظ على الأسلوب الحالي: إجابة مباشرة، منظمة، بنفس لهجة السؤال."]
 
     system_prompt = "\n".join(
         [IDENTITY_LINE, "", "قواعد الأسلوب:"] + [f"{i}. {r}" for i, r in enumerate(rules, 1)]
     )
 
     settings = {
-        "temperature": 0.3 if s["mean_chars"] < 400 else 0.2,
+        "temperature": 0.3,
         "top_p": 0.9,
         "max_new_tokens": target_max_tokens or audit.max_new_tokens,
         "response_language": "نفس لغة السؤال",
         "style": "مباشر ومنظم",
     }
 
-    examples = [
-        {
-            "dialect": "مصري",
-            "user": "عايز أطلب زيادة في المرتب بعد سنة شغل، أجهز كلامي إزاي؟",
-            "assistant": (
-                "جهّز الملف قبل الكلام:\n"
-                "1. اكتب 3 إنجازات بأرقام (وفّرت كام، خلّصت إيه، حلّيت مشكلة إيه).\n"
-                "2. اعرف متوسط السوق لنفس الدور قبل ما تحدد رقم.\n"
-                "3. اطلب اجتماع 15 دقيقة وقول الهدف من أول جملة.\n"
-                "4. اطلب رقم محدد أو خطة زيادة على 6 شهور.\n"
-                "لو اتقال لأ، اسأل: إيه اللي محتاج أوصله عشان نرجع للموضوع تاني؟"
-            ),
-        },
-        {
-            "dialect": "فصحى",
-            "user": "ما الفرق بين git merge وgit rebase؟",
-            "assistant": (
-                "الفرق في شكل التاريخ الناتج:\n"
-                "1. merge يدمج الفرعين بكوميت دمج جديد، فيحفظ مسار العمل كما حدث.\n"
-                "2. rebase يعيد تطبيق كوميتاتك فوق الفرع الآخر، فينتج تاريخ خطي نظيف.\n"
-                "3. استخدم merge للفروع المشتركة، وrebase للفرع الشخصي قبل الدمج.\n"
-                "تحذير: لا تعمل rebase لفرع شارك فيه غيرك."
-            ),
-        },
-    ]
-
     return TuningPack(
         system_prompt=system_prompt,
         settings=settings,
         fixes=fixes,
-        examples=examples,
+        examples=GOLD_EXAMPLES,
+        per_question=per_question,
         level=level,
+        model=audit.model_name,
     )
 
 
-# ---------------------------------------------------------------------------
-# تجربة الحزم على عيّنة قبل اعتماد واحدة
-# ---------------------------------------------------------------------------
-def sample_subset(questions: list, n: int = 6) -> list:
+def build_variants(audit: AuditResult, target_max_tokens: int | None = None) -> list[TuningPack]:
+    """تلات حزم بمستويات مختلفة، عشان تتجرّب على عيّنة ويتختار الأنسب."""
+    return [
+        build_pack(audit, target_max_tokens, level="minimal"),
+        build_pack(audit, target_max_tokens, level="standard"),
+        build_pack(audit, target_max_tokens, level="full"),
+    ]
+
+
+def sample_subset(questions: list, n: int = 8) -> list:
     """عيّنة موزّعة على البنك كله، بتحافظ على تنوّع المجالات واللهجات."""
     if n >= len(questions):
         return list(questions)
@@ -256,6 +357,7 @@ def select_pack(model, packs: list[TuningPack], questions: list, max_new_tokens:
             label=pack.level,
             progress=None,
             keep_responses=False,
+            surprisal=False,
         )
         row = {
             "level": pack.level,

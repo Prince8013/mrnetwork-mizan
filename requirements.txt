@@ -3,3 +3,5 @@ transformers>=4.45
 safetensors>=0.4
 huggingface_hub>=0.24
 numpy>=1.24
+# اختياري: لتشغيل موديلات GGUF المكمّمة (1.5B في جيجا رام)
+llama-cpp-python>=0.3

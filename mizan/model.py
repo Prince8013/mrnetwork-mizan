@@ -78,7 +78,6 @@ class ModelHandle:
         return self.tok(text, return_tensors="pt")["input_ids"]
 
     # ------------------------------------------------------------ generation
-    @torch.inference_mode()
     def generate(
         self,
         prompt: str,
@@ -87,7 +86,22 @@ class ModelHandle:
         temperature: float = 0.0,
         top_p: float = 0.95,
     ) -> Generation:
-        ids = self.chat_ids(prompt, system=system)
+        messages = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        return self.generate_messages(messages, max_new_tokens, temperature, top_p)
+
+    @torch.inference_mode()
+    def generate_messages(
+        self,
+        messages: list[dict],
+        max_new_tokens: int = 220,
+        temperature: float = 0.0,
+        top_p: float = 0.95,
+    ) -> Generation:
+        """توليد من قائمة رسائل كاملة (لقياس الاتساق في حوار طويل)."""
+        ids = self._messages_ids(messages)
         kwargs = dict(max_new_tokens=max_new_tokens, do_sample=temperature > 0)
         if temperature > 0:
             kwargs.update(temperature=temperature, top_p=top_p)
@@ -101,6 +115,18 @@ class ModelHandle:
         text = self.tok.decode(new_ids, skip_special_tokens=True).strip()
         del out
         return Generation(text=text, seconds=seconds, tokens=int(new_ids.shape[0]))
+
+    def _messages_ids(self, messages: list[dict]) -> torch.Tensor:
+        if getattr(self.tok, "chat_template", None):
+            try:
+                enc = self.tok.apply_chat_template(
+                    messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
+                )
+                return enc["input_ids"]
+            except Exception:
+                pass
+        text = "\n".join(f"{m['role']}: {m['content']}" for m in messages) + "\nassistant:"
+        return self.tok(text, return_tensors="pt")["input_ids"]
 
     # -------------------------------------------------------------- logprob
     @torch.inference_mode()
