@@ -1,0 +1,7 @@
+# تُعامَل ملفات النصوص كـ CRLF على ويندوز و LF على غيره
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.json text eol=lf
